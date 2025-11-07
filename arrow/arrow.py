@@ -36,6 +36,7 @@ from dateutil.relativedelta import relativedelta
 from arrow import formatter, locales, parser, util
 from arrow.constants import DEFAULT_LOCALE, DEHUMANIZE_LOCALES
 from arrow.locales import TimeFrameLiteral
+from arrow.extensions.calendar import calendar_manager
 
 TZ_EXPR = Union[dt_tzinfo, str]
 
@@ -1691,6 +1692,55 @@ class Arrow:
         """
 
         return self._datetime.isocalendar()
+
+    def to_calendar(self, calendar_type: str) -> dict:
+        """Convert the date to another calendar system.
+
+        Args:
+            calendar_type: Target calendar type (e.g., 'lunar', 'hijri')
+
+        Returns:
+            Dictionary with keys 'year', 'month', 'day' in the target calendar
+
+        Usage::
+
+            >>> arrow.get(2023, 1, 22).to_calendar('lunar')
+            {'year': 2023, 'month': 1, 'day': 1}
+
+        """
+        return calendar_manager.convert(
+            'gregorian', calendar_type, self.year, self.month, self.day
+        )
+
+    @classmethod
+    def from_calendar(cls, calendar_type: str, year: int, month: int, day: int, **kwargs) -> "Arrow":
+        """Create an Arrow object from a non-Gregorian calendar date.
+
+        Args:
+            calendar_type: Source calendar type (e.g., 'lunar', 'hijri')
+            year: Year in the source calendar
+            month: Month in the source calendar
+            day: Day in the source calendar
+            **kwargs: Additional arguments to pass to Arrow constructor
+
+        Returns:
+            Arrow object representing the date
+
+        Usage::
+
+            >>> arrow.Arrow.from_calendar('lunar', 2023, 1, 1)
+            <Arrow [2023-01-22T00:00:00+00:00]>
+
+        """
+        cal = calendar_manager.get_calendar(calendar_type)
+        gregorian_dt = cal.to_gregorian(year, month, day)
+        
+        return cls(
+            gregorian_dt.year, gregorian_dt.month, gregorian_dt.day,
+            gregorian_dt.hour, gregorian_dt.minute, gregorian_dt.second,
+            gregorian_dt.microsecond, tzinfo=gregorian_dt.tzinfo,
+            **kwargs
+        )
 
     def isoformat(self, sep: str = "T", timespec: str = "auto") -> str:
         """Returns an ISO 8601 formatted representation of the date and time.

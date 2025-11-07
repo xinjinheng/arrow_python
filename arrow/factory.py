@@ -15,6 +15,7 @@ from typing import Any, List, Optional, Tuple, Type, Union, overload
 from arrow import parser
 from arrow.arrow import TZ_EXPR, Arrow
 from arrow.constants import DEFAULT_LOCALE
+from arrow.extensions.calendar import calendar_manager
 from arrow.util import is_timestamp, iso_to_gregorian
 
 
@@ -92,6 +93,8 @@ class ArrowFactory:
         :param normalize_whitespace: (optional) a ``bool`` specifying whether or not to normalize
             redundant whitespace (spaces, tabs, and newlines) in a datetime string before parsing.
             Defaults to false.
+        :param calendar: (optional) a ``str`` specifying a calendar type (e.g., 'lunar', 'hijri')
+            when passing year, month, day as positional arguments.
 
         Usage::
 
@@ -190,6 +193,7 @@ class ArrowFactory:
         locale = kwargs.pop("locale", DEFAULT_LOCALE)
         tz = kwargs.get("tzinfo", None)
         normalize_whitespace = kwargs.pop("normalize_whitespace", False)
+        calendar = kwargs.pop("calendar", None)
 
         # if kwargs given, send to constructor unless only tzinfo provided
         if len(kwargs) > 1:
@@ -292,9 +296,30 @@ class ArrowFactory:
                     f"Cannot parse two arguments of types {type(arg_1)!r} and {type(arg_2)!r}."
                 )
 
-        # 3+ args -> datetime-like via constructor
+        # 3+ args -> datetime-like via constructor or calendar conversion
         else:
-            return self.type(*args, **kwargs)
+            if calendar:
+                # Handle calendar conversion
+                if len(args) < 3:
+                    raise TypeError(f"Expected at least 3 arguments (year, month, day) for calendar conversion, got {len(args)}.")
+                year, month, day = args[0], args[1], args[2]
+                # Pass remaining args as kwargs
+                cal_kwargs = {}
+                if len(args) > 3:
+                    cal_kwargs["hour"] = args[3]
+                if len(args) > 4:
+                    cal_kwargs["minute"] = args[4]
+                if len(args) > 5:
+                    cal_kwargs["second"] = args[5]
+                if len(args) > 6:
+                    cal_kwargs["microsecond"] = args[6]
+                if tz:
+                    cal_kwargs["tzinfo"] = tz
+                # Combine with any remaining kwargs
+                cal_kwargs.update(kwargs)
+                return self.type.from_calendar(calendar, year, month, day, **cal_kwargs)
+            else:
+                return self.type(*args, **kwargs)
 
     def utcnow(self) -> Arrow:
         """Returns an :class:`Arrow <arrow.arrow.Arrow>` object, representing "now" in UTC time.
