@@ -35,6 +35,7 @@ from dateutil.relativedelta import relativedelta
 
 from arrow import formatter, locales, parser, util
 from arrow.constants import DEFAULT_LOCALE, DEHUMANIZE_LOCALES
+from arrow.errors import ArrowParseError, TimezoneError, DateBoundsError, TypeMismatchError
 from arrow.locales import TimeFrameLiteral
 
 TZ_EXPR = Union[dt_tzinfo, str]
@@ -157,24 +158,79 @@ class Arrow:
         tzinfo: Optional[TZ_EXPR] = None,
         **kwargs: Any,
     ) -> None:
+        # Validate date components
+        if not isinstance(year, int):
+            raise TypeMismatchError(f"Year must be an integer, got {type(year).__name__}")
+        if not isinstance(month, int):
+            raise TypeMismatchError(f"Month must be an integer, got {type(month).__name__}")
+        if not isinstance(day, int):
+            raise TypeMismatchError(f"Day must be an integer, got {type(day).__name__}")
+        if not isinstance(hour, int):
+            raise TypeMismatchError(f"Hour must be an integer, got {type(hour).__name__}")
+        if not isinstance(minute, int):
+            raise TypeMismatchError(f"Minute must be an integer, got {type(minute).__name__}")
+        if not isinstance(second, int):
+            raise TypeMismatchError(f"Second must be an integer, got {type(second).__name__}")
+        if not isinstance(microsecond, int):
+            raise TypeMismatchError(f"Microsecond must be an integer, got {type(microsecond).__name__}")
+        
+        # Validate date ranges
+        if year < 1 or year > 9999:
+            raise DateBoundsError(f"Year {year} is out of bounds (1-9999)")
+        if month < 1 or month > 12:
+            raise DateBoundsError(f"Month {month} is out of bounds (1-12)")
+        if day < 1 or day > 31:
+            raise DateBoundsError(f"Day {day} is out of bounds (1-31)")
+        if hour < 0 or hour > 23:
+            raise DateBoundsError(f"Hour {hour} is out of bounds (0-23)")
+        if minute < 0 or minute > 59:
+            raise DateBoundsError(f"Minute {minute} is out of bounds (0-59)")
+        if second < 0 or second > 59:
+            raise DateBoundsError(f"Second {second} is out of bounds (0-59)")
+        if microsecond < 0 or microsecond > 999999:
+            raise DateBoundsError(f"Microsecond {microsecond} is out of bounds (0-999999)")
+        
+        # Validate and parse timezone
         if tzinfo is None:
             tzinfo = timezone.utc
-        # detect that tzinfo is a pytz object (issue #626)
         elif (
             isinstance(tzinfo, dt_tzinfo)
             and hasattr(tzinfo, "localize")
             and hasattr(tzinfo, "zone")
             and tzinfo.zone
         ):
-            tzinfo = parser.TzinfoParser.parse(tzinfo.zone)
+            try:
+                tzinfo = parser.TzinfoParser.parse(tzinfo.zone)
+            except Exception as e:
+                raise TimezoneError(f"Invalid timezone: {tzinfo.zone}") from e
         elif isinstance(tzinfo, str):
-            tzinfo = parser.TzinfoParser.parse(tzinfo)
+            try:
+                tzinfo = parser.TzinfoParser.parse(tzinfo)
+            except Exception as e:
+                raise TimezoneError(f"Invalid timezone expression: {tzinfo}") from e
+        elif not isinstance(tzinfo, dt_tzinfo):
+            raise TypeMismatchError(f"Invalid timezone type: {type(tzinfo).__name__}")
 
         fold = kwargs.get("fold", 0)
 
-        self._datetime = dt_datetime(
-            year, month, day, hour, minute, second, microsecond, tzinfo, fold=fold
-        )
+        try:
+            self._datetime = dt_datetime(
+                year, month, day, hour, minute, second, microsecond, tzinfo, fold=fold
+            )
+        except ValueError as e:
+            # Handle specific datetime errors
+            if "day is out of range for month" in str(e):
+                raise DateBoundsError(f"Day {day} is out of range for month {month} {year}") from e
+            elif "hour must be in 0..23" in str(e):
+                raise DateBoundsError(f"Hour {hour} is out of range (0-23)") from e
+            elif "minute must be in 0..59" in str(e):
+                raise DateBoundsError(f"Minute {minute} is out of range (0-59)") from e
+            elif "second must be in 0..59" in str(e):
+                raise DateBoundsError(f"Second {second} is out of range (0-59)") from e
+            elif "microsecond must be in 0..999999" in str(e):
+                raise DateBoundsError(f"Microsecond {microsecond} is out of range (0-999999)") from e
+            else:
+                raise DateBoundsError(str(e)) from e
 
     # factories: single object, both original and from datetime.
 
@@ -255,9 +311,12 @@ class Arrow:
             tzinfo = parser.TzinfoParser.parse(tzinfo)
 
         if not util.is_timestamp(timestamp):
-            raise ValueError(f"The provided timestamp {timestamp!r} is invalid.")
+            raise TypeMismatchError(f"The provided timestamp {timestamp!r} is invalid.")
 
-        timestamp = util.normalize_timestamp(float(timestamp))
+        try:
+            timestamp = util.normalize_timestamp(float(timestamp))
+        except ValueError as e:
+            raise TypeMismatchError(f"Invalid timestamp: {e}") from e
         dt = dt_datetime.fromtimestamp(timestamp, tzinfo)
 
         return cls(
@@ -281,7 +340,7 @@ class Arrow:
         """
 
         if not util.is_timestamp(timestamp):
-            raise ValueError(f"The provided timestamp {timestamp!r} is invalid.")
+            raise TypeMismatchError(f"The provided timestamp {timestamp!r} is invalid.")
 
         timestamp = util.normalize_timestamp(float(timestamp))
         dt = dt_datetime.fromtimestamp(timestamp, timezone.utc)
@@ -316,11 +375,19 @@ class Arrow:
 
         """
 
+        if not isinstance(dt, dt_datetime):
+            raise TypeMismatchError(f"Expected datetime object, got {type(dt).__name__}")
+
         if tzinfo is None:
             if dt.tzinfo is None:
                 tzinfo = timezone.utc
             else:
                 tzinfo = dt.tzinfo
+        elif isinstance(tzinfo, str):
+            try:
+                tzinfo = parser.TzinfoParser.parse(tzinfo)
+            except Exception as e:
+                raise TimezoneError(f"Invalid timezone expression: {tzinfo}") from e
 
         return cls(
             dt.year,
@@ -344,8 +411,16 @@ class Arrow:
 
         """
 
+        if not isinstance(date, date):
+            raise TypeMismatchError(f"Expected date object, got {type(date).__name__}")
+
         if tzinfo is None:
             tzinfo = timezone.utc
+        elif isinstance(tzinfo, str):
+            try:
+                tzinfo = parser.TzinfoParser.parse(tzinfo)
+            except Exception as e:
+                raise TimezoneError(f"Invalid timezone expression: {tzinfo}") from e
 
         return cls(date.year, date.month, date.day, tzinfo=tzinfo)
 
@@ -368,9 +443,17 @@ class Arrow:
 
         """
 
-        dt = dt_datetime.strptime(date_str, fmt)
+        try:
+            dt = dt_datetime.strptime(date_str, fmt)
+        except ValueError as e:
+            raise ArrowParseError(f"Failed to parse date string '{date_str}' with format '{fmt}': {e}") from e
         if tzinfo is None:
             tzinfo = dt.tzinfo
+        elif not isinstance(tzinfo, dt_tzinfo):
+            try:
+                tzinfo = parser.TzinfoParser.parse(tzinfo)
+            except Exception as e:
+                raise TimezoneError(f"Invalid timezone expression: {tzinfo}") from e
 
         return cls(
             dt.year,
@@ -398,7 +481,12 @@ class Arrow:
 
         """
 
-        util.validate_ordinal(ordinal)
+        try:
+            util.validate_ordinal(ordinal)
+        except TypeError as e:
+            raise TypeMismatchError(str(e)) from e
+        except ValueError as e:
+            raise DateBoundsError(str(e)) from e
         dt = dt_datetime.fromordinal(ordinal)
         return cls(
             dt.year,
@@ -473,13 +561,25 @@ class Arrow:
 
         """
 
-        _, frame_relative, relative_steps = cls._get_frames(frame)
+        try:
+            _, frame_relative, relative_steps = cls._get_frames(frame)
+        except ValueError as e:
+            raise TypeMismatchError(str(e)) from e
 
-        tzinfo = cls._get_tzinfo(start.tzinfo if tz is None else tz)
+        try:
+            tzinfo = cls._get_tzinfo(start.tzinfo if tz is None else tz)
+        except Exception as e:
+            raise TimezoneError(str(e)) from e
 
-        start = cls._get_datetime(start).replace(tzinfo=tzinfo)
+        try:
+            start = cls._get_datetime(start).replace(tzinfo=tzinfo)
+        except Exception as e:
+            raise TypeMismatchError(str(e)) from e
         end, limit = cls._get_iteration_params(end, limit)
-        end = cls._get_datetime(end).replace(tzinfo=tzinfo)
+        try:
+            end = cls._get_datetime(end).replace(tzinfo=tzinfo)
+        except Exception as e:
+            raise TypeMismatchError(str(e)) from e
 
         current = cls.fromdatetime(start)
         original_day = start.day
@@ -551,13 +651,19 @@ class Arrow:
 
         """
 
-        util.validate_bounds(bounds)
+        try:
+            util.validate_bounds(bounds)
+        except ValueError as e:
+            raise TypeMismatchError(str(e)) from e
 
-        frame_absolute, frame_relative, relative_steps = self._get_frames(frame)
+        try:
+            frame_absolute, frame_relative, relative_steps = self._get_frames(frame)
+        except ValueError as e:
+            raise TypeMismatchError(str(e)) from e
 
         if frame_absolute == "week":
             if not 1 <= week_start <= 7:
-                raise ValueError("week_start argument must be between 1 and 7.")
+                raise DateBoundsError("week_start argument must be between 1 and 7.")
             attr = "day"
         elif frame_absolute == "quarter":
             attr = "month"
@@ -702,9 +808,24 @@ class Arrow:
         """
 
         tzinfo = cls._get_tzinfo(start.tzinfo if tz is None else tz)
-        start = cls.fromdatetime(start, tzinfo).span(frame, exact=exact)[0]
-        end = cls.fromdatetime(end, tzinfo)
-        _range = cls.range(frame, start, end, tz, limit)
+        try:
+            start = cls.fromdatetime(start, tzinfo).span(frame, exact=exact)[0]
+        except (TypeMismatchError, DateBoundsError, TimezoneError):
+            raise
+        except ValueError as e:
+            raise TypeMismatchError(str(e)) from e
+        try:
+            end = cls.fromdatetime(end, tzinfo)
+        except (TypeMismatchError, DateBoundsError, TimezoneError):
+            raise
+        except ValueError as e:
+            raise TypeMismatchError(str(e)) from e
+        try:
+            _range = cls.range(frame, start, end, tz, limit)
+        except (TypeMismatchError, DateBoundsError, TimezoneError):
+            raise
+        except ValueError as e:
+            raise TypeMismatchError(str(e)) from e
         if not exact:
             for r in _range:
                 yield r.span(frame, bounds=bounds, exact=exact)
@@ -774,11 +895,16 @@ class Arrow:
             (<Arrow [2013-05-05T16:00:00+00:00]>, <Arrow [2013-05-05T17:59:59.999999+00:0]>)
         """
         if interval < 1:
-            raise ValueError("interval has to be a positive integer")
+            raise TypeMismatchError("interval has to be a positive integer")
 
-        spanRange = iter(
-            cls.span_range(frame, start, end, tz, bounds=bounds, exact=exact)
-        )
+        try:
+            spanRange = iter(
+                cls.span_range(frame, start, end, tz, bounds=bounds, exact=exact)
+            )
+        except (TypeMismatchError, DateBoundsError, TimezoneError):
+            raise
+        except ValueError as e:
+            raise TypeMismatchError(str(e)) from e
         while True:
             try:
                 intvlStart, intvlEnd = next(spanRange)
@@ -974,24 +1100,34 @@ class Arrow:
             if key in self._ATTRS:
                 absolute_kwargs[key] = value
             elif key in ["week", "quarter"]:
-                raise ValueError(f"Setting absolute {key} is not supported.")
+                raise TypeMismatchError(f"Setting absolute {key} is not supported.")
             elif key not in ["tzinfo", "fold"]:
-                raise ValueError(f"Unknown attribute: {key!r}.")
+                raise TypeMismatchError(f"Unknown attribute: {key!r}.")
 
         current = self._datetime.replace(**absolute_kwargs)
 
         tzinfo = kwargs.get("tzinfo")
 
         if tzinfo is not None:
-            tzinfo = self._get_tzinfo(tzinfo)
+            try:
+                tzinfo = self._get_tzinfo(tzinfo)
+            except Exception as e:
+                raise TimezoneError(str(e)) from e
             current = current.replace(tzinfo=tzinfo)
 
         fold = kwargs.get("fold")
+        if fold is not None and not isinstance(fold, int):
+            raise TypeMismatchError("fold must be an integer")
 
         if fold is not None:
             current = current.replace(fold=fold)
 
-        return self.fromdatetime(current)
+        try:
+            return self.fromdatetime(current)
+        except (TypeMismatchError, DateBoundsError, TimezoneError):
+            raise
+        except ValueError as e:
+            raise TypeMismatchError(str(e)) from e
 
     def shift(self, check_imaginary: bool = True, **kwargs: Any) -> "Arrow":
         """Returns a new :class:`Arrow <arrow.arrow.Arrow>` object with attributes updated
@@ -1036,7 +1172,7 @@ class Arrow:
                 relative_kwargs[key] = value
             else:
                 supported_attr = ", ".join(self._ATTRS_PLURAL + additional_attrs)
-                raise ValueError(
+                raise DateUnitError(
                     f"Invalid shift time frame. Please select one of the following: {supported_attr}."
                 )
 
@@ -1046,11 +1182,17 @@ class Arrow:
             relative_kwargs.pop("quarters", 0) * self._MONTHS_PER_QUARTER
         )
 
-        current = self._datetime + relativedelta(**relative_kwargs)
+        try:
+            current = self._datetime + relativedelta(**relative_kwargs)
+        except ValueError as e:
+            raise TypeMismatchError(str(e)) from e
 
         # If check_imaginary is True, perform the check for imaginary times (DST transitions)
         if check_imaginary and not dateutil_tz.datetime_exists(current):
-            current = dateutil_tz.resolve_imaginary(current)
+            try:
+                current = dateutil_tz.resolve_imaginary(current)
+            except Exception as e:
+                raise TimezoneError(str(e)) from e
 
         return self.fromdatetime(current)
 
@@ -1084,7 +1226,10 @@ class Arrow:
         """
 
         if not isinstance(tz, dt_tzinfo):
-            tz = parser.TzinfoParser.parse(tz)
+            try:
+                tz = parser.TzinfoParser.parse(tz)
+            except Exception as e:
+                raise TimezoneError(f"Invalid timezone expression: {tz}") from e
 
         dt = self._datetime.astimezone(tz)
 
@@ -1159,7 +1304,10 @@ class Arrow:
         """
 
         locale_name = locale
-        locale = locales.get_locale(locale)
+        try:
+            locale = locales.get_locale(locale)
+        except Exception as e:
+            raise LocaleError(str(e)) from e
 
         if other is None:
             utc = dt_datetime.now(timezone.utc).replace(tzinfo=timezone.utc)
@@ -1172,16 +1320,21 @@ class Arrow:
             if other.tzinfo is None:
                 dt = other.replace(tzinfo=self._datetime.tzinfo)
             else:
-                dt = other.astimezone(self._datetime.tzinfo)
+                try:
+                    dt = other.astimezone(self._datetime.tzinfo)
+                except Exception as e:
+                    raise TimezoneError(str(e)) from e
 
         else:
-            raise TypeError(
+            raise TypeMismatchError(
                 f"Invalid 'other' argument of type {type(other).__name__!r}. "
                 "Argument must be of type None, Arrow, or datetime."
             )
 
         if isinstance(granularity, list) and len(granularity) == 1:
             granularity = granularity[0]
+        if not (granularity == "auto" or (isinstance(granularity, list) and all(g in ["second", "minute", "hour", "day", "week", "month", "year"] for g in granularity)) or granularity in ["second", "minute", "hour", "day", "week", "month", "year"]):
+            raise TypeMismatchError("Invalid granularity value")
 
         _delta = int(round((self._datetime - dt).total_seconds()))
         sign = -1 if _delta < 0 else 1
@@ -1283,7 +1436,7 @@ class Arrow:
                 elif granularity == "year":
                     delta = sign * delta_second / self._SECS_PER_YEAR
                 else:
-                    raise ValueError(
+                    raise TypeMismatchError(
                         "Invalid level of granularity. "
                         "Please select between 'second', 'minute', 'hour', 'day', 'week', 'month', 'quarter' or 'year'."
                     )
@@ -1294,7 +1447,7 @@ class Arrow:
 
             else:
                 if not granularity:
-                    raise ValueError(
+                    raise TypeMismatchError(
                         "Empty granularity list provided. "
                         "Please select one or more from 'second', 'minute', 'hour', 'day', 'week', 'month', 'quarter', 'year'."
                     )
@@ -1336,7 +1489,7 @@ class Arrow:
                 return locale.describe_multi(timeframes, only_distance=only_distance)
 
         except KeyError as e:
-            raise ValueError(
+            raise LocaleError(
                 f"Humanization of the {e} granularity is not currently translated in the {locale_name!r} locale. "
                 "Please consider making a contribution to this locale."
             )
@@ -1368,13 +1521,16 @@ class Arrow:
         """
 
         # Create a locale object based off given local
-        locale_obj = locales.get_locale(locale)
+        try:
+            locale_obj = locales.get_locale(locale)
+        except Exception as e:
+            raise LocaleError(str(e)) from e
 
         # Check to see if locale is supported
         normalized_locale_name = locale.lower().replace("_", "-")
 
         if normalized_locale_name not in DEHUMANIZE_LOCALES:
-            raise ValueError(
+            raise LocaleError(
                 f"Dehumanize does not currently support the {locale} locale, please consider making a contribution to add support for this locale."
             )
 
@@ -1445,7 +1601,7 @@ class Arrow:
 
         # Assert error if string does not modify any units
         if not any([True for k, v in unit_visited.items() if v]):
-            raise ValueError(
+            raise TypeMismatchError(
                 "Input string not valid. Note: Some locales do not support the week granularity in Arrow. "
                 "If you are attempting to use the week granularity on an unsupported locale, this could be the cause of this error."
             )
@@ -1470,7 +1626,7 @@ class Arrow:
         elif unit_visited["now"]:
             sign_val = 0
         else:
-            raise ValueError(
+            raise TypeMismatchError(
                 "Invalid input String. String does not contain any relative time information. "
                 "String should either represent a time in the future or a time in the past. "
                 "Ex: 'in 5 seconds' or '5 seconds ago'."
@@ -1520,12 +1676,12 @@ class Arrow:
         util.validate_bounds(bounds)
 
         if not isinstance(start, Arrow):
-            raise TypeError(
+            raise TypeMismatchError(
                 f"Cannot parse start date argument type of {type(start)!r}."
             )
 
         if not isinstance(end, Arrow):
-            raise TypeError(f"Cannot parse end date argument type of {type(start)!r}.")
+            raise TypeMismatchError(f"Cannot parse end date argument type of {type(end)!r}.")
 
         include_start = bounds[0] == "["
         include_end = bounds[1] == "]"
@@ -1829,7 +1985,7 @@ class Arrow:
             try:
                 return parser.TzinfoParser.parse(tz_expr)
             except parser.ParserError:
-                raise ValueError(f"{tz_expr!r} not recognized as a timezone.")
+                raise TimezoneError(f"{tz_expr!r} not recognized as a timezone.")
 
     @classmethod
     def _get_datetime(
@@ -1844,7 +2000,7 @@ class Arrow:
             timestamp = float(expr)
             return cls.utcfromtimestamp(timestamp).datetime
         else:
-            raise ValueError(f"{expr!r} not recognized as a datetime or timestamp.")
+            raise TypeMismatchError(f"{expr!r} not recognized as a datetime or timestamp.")
 
     @classmethod
     def _get_frames(cls, name: _T_FRAMES) -> Tuple[str, str, int]:
@@ -1875,7 +2031,7 @@ class Arrow:
                     "quarter(s)",
                 ]
             )
-            raise ValueError(
+            raise TypeMismatchError(
                 f"Range or span over frame {name} not supported. Supported frames: {supported}."
             )
 
@@ -1884,7 +2040,7 @@ class Arrow:
         """Sets default end and limit values for range method."""
         if end is None:
             if limit is None:
-                raise ValueError("One of 'end' or 'limit' is required.")
+                raise TypeMismatchError("One of 'end' or 'limit' is required.")
 
             return cls.max, limit
 
