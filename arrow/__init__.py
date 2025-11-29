@@ -1,6 +1,19 @@
 from ._version import __version__
 from .api import get, now, utcnow
 from .arrow import Arrow
+from .errors import (
+    BaseArrowError,
+    ArrowParseError,
+    TimezoneError,
+    DateBoundsError,
+    TypeMismatchError,
+    DateUnitError,
+    LocaleError,
+    ArrowDeprecatedError,
+    ArrowNotImplementedError,
+    ArrowInvalidError,
+    ArrowSerializationError
+)
 from .factory import ArrowFactory
 from .formatter import (
     FORMAT_ATOM,
@@ -38,4 +51,15 @@ __all__ = [
     "FORMAT_RSS",
     "FORMAT_W3C",
     "ParserError",
+    "BaseArrowError",
+    "ArrowParseError",
+    "TimezoneError",
+    "DateBoundsError",
+    "TypeMismatchError",
+    "DateUnitError",
+    "LocaleError",
+    "ArrowDeprecatedError",
+    "ArrowNotImplementedError",
+    "ArrowInvalidError",
+    "ArrowSerializationError"
 ]

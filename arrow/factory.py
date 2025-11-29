@@ -15,6 +15,7 @@ from typing import Any, List, Optional, Tuple, Type, Union, overload
 from arrow import parser
 from arrow.arrow import TZ_EXPR, Arrow
 from arrow.constants import DEFAULT_LOCALE
+from arrow.errors import ArrowParseError, TypeMismatchError, TimezoneError
 from arrow.util import is_timestamp, iso_to_gregorian
 
 
@@ -217,7 +218,7 @@ class ArrowFactory:
 
             # (None) -> raises an exception
             if arg is None:
-                raise TypeError("Cannot parse argument of type None.")
+                raise TypeMismatchError("Cannot parse argument of type None.")
 
             # try (int, float) -> from timestamp @ tzinfo
             elif not isinstance(arg, str) and is_timestamp(arg):
@@ -257,7 +258,7 @@ class ArrowFactory:
                 return self.type.fromdate(d, tzinfo=tz)
 
             else:
-                raise TypeError(f"Cannot parse single argument of type {type(arg)!r}.")
+                raise TypeMismatchError(f"Cannot parse single argument of type {type(arg)!r}.")
 
         elif arg_count == 2:
             arg_1, arg_2 = args[0], args[1]
@@ -267,7 +268,7 @@ class ArrowFactory:
                 if isinstance(arg_2, (dt_tzinfo, str)):
                     return self.type.fromdatetime(arg_1, tzinfo=arg_2)
                 else:
-                    raise TypeError(
+                    raise TypeMismatchError(
                         f"Cannot parse two arguments of types 'datetime', {type(arg_2)!r}."
                     )
 
@@ -276,7 +277,7 @@ class ArrowFactory:
                 if isinstance(arg_2, (dt_tzinfo, str)):
                     return self.type.fromdate(arg_1, tzinfo=arg_2)
                 else:
-                    raise TypeError(
+                    raise TypeMismatchError(
                         f"Cannot parse two arguments of types 'date', {type(arg_2)!r}."
                     )
 
@@ -288,7 +289,7 @@ class ArrowFactory:
                 return self.type.fromdatetime(dt, tzinfo=tz)
 
             else:
-                raise TypeError(
+                raise TypeMismatchError(
                     f"Cannot parse two arguments of types {type(arg_1)!r} and {type(arg_2)!r}."
                 )
 
@@ -333,6 +334,9 @@ class ArrowFactory:
         if tz is None:
             tz = datetime.now().astimezone().tzinfo
         elif not isinstance(tz, dt_tzinfo):
-            tz = parser.TzinfoParser.parse(tz)
+            try:
+                tz = parser.TzinfoParser.parse(tz)
+            except Exception as e:
+                raise TimezoneError(f"Invalid timezone expression: {tz}") from e
 
         return self.type.now(tz)
